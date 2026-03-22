@@ -4,6 +4,12 @@ import torch.fx as fx
 from typing import Dict
 from torch.fx.experimental.proxy_tensor import make_fx
 from torch._functorch.partitioners import _extract_graph_with_inputs_outputs
+from torch._functorch._aot_autograd.descriptors import SavedForBackwardsAOTOutput
+
+
+def _output_descs(n: int):
+    """Create the outputs_descs list required by _extract_graph_with_inputs_outputs in PyTorch >=2.10."""
+    return [SavedForBackwardsAOTOutput(i) for i in range(n)]
 from graph_tracer import SEPFunction
 
 
@@ -21,6 +27,7 @@ def custom_fn(w1: torch.Tensor, w2: torch.Tensor, x: torch.Tensor) -> torch.Tens
     z = SEPFunction.apply(z)
     z.backward()
     return w1.grad, w2.grad
+
 
 
 def replace_subsequent_uses_of(
@@ -72,7 +79,7 @@ def activation_checkpointing(gm: fx.GraphModule) -> fx.GraphModule:
     # then MuTWO's algorithm to select the intermediate 'nodes_to_recompute' and
     # checkpoint (retain). The 'nodes_required_to_recompute' any of the
     # intermediate nodes MUST be a subset of the placeholder nodes and the
-    # intermediate nodes that are checkpointed.
+    # intermediate nodes that are checkpointed. 
 
     name_to_node = get_name_to_node_map(gm)
     first_back_access = name_to_node["t"]
@@ -88,6 +95,8 @@ def activation_checkpointing(gm: fx.GraphModule) -> fx.GraphModule:
         joint_graph=gm.graph,
         inputs=nodes_required_to_recompute,
         outputs=node_to_recompute,
+        outputs_descs=_output_descs(len(node_to_recompute)),
+        ignore_must_be_in_fw_bw=True,
     )
     print("Extracted recomputation sub-graph: ")
     recompute_subgraph.print_tabular()
@@ -122,9 +131,10 @@ def activation_checkpointing(gm: fx.GraphModule) -> fx.GraphModule:
 
 if __name__ == "__main__":
     # Create two weight matrices that require gradients and one input data matrix
-    w1 = torch.randn(1024, 1024, device="cuda", requires_grad=True)
-    w2 = torch.randn(2048, 512, device="cuda", requires_grad=True)
-    x = torch.randn(1024, 2048, device="cuda")
+    device = "cuda" if torch.cuda.is_available() else "cpu" #no CUDA GPU
+    w1 = torch.randn(1024, 1024, device=device, requires_grad=True)
+    w2 = torch.randn(2048, 512, device=device, requires_grad=True)
+    x = torch.randn(1024, 2048, device=device)
 
     # Create a graph module by tracing the the custom function with the given inputs
     graph_module = make_fx(custom_fn)(w1, w2, x)
